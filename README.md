@@ -1,3 +1,5 @@
+> **Polygone fork.** This is a copy of [sharat87/httpbun](https://github.com/sharat87/httpbun) kept by Polygone to run as a fake LLM on its local cluster. It is a plain repository, not a GitHub fork, and we do not open pull requests upstream. Upstream history is kept; the Dockerfile and workflows are ours. Images: `ghcr.io/polygone-app/httpbun:<version>`.
+
 <h1>
   <img alt=Logo src='https://github.com/sharat87/httpbun/raw/main/assets/icon-32.png'>
   Httpbun
