@@ -675,7 +675,8 @@ curl -X POST {{.host}}/llm/v1/messages -H 'x-polygone-task: chat' \
 	<dt id=configuration-tls>--tls-cert, --tls-key, --tls-client-ca</dt>
 	<dd>Serve https with this certificate and key, re-read on each handshake, so a rotated certificate needs no restart.
 		With <code>--tls-client-ca</code>, clients must send a certificate that chains to that CA, or the handshake
-		fails. Also <code>HTTPBUN_TLS_CERT</code>, <code>HTTPBUN_TLS_KEY</code> and
+		fails. A certificate without a key, or a client CA without a certificate, stops the start rather than serve
+		plain http. Also <code>HTTPBUN_TLS_CERT</code>, <code>HTTPBUN_TLS_KEY</code> and
 		<code>HTTPBUN_TLS_CLIENT_CA</code>.
 	</dd>
 
@@ -685,13 +686,16 @@ curl -X POST {{.host}}/llm/v1/messages -H 'x-polygone-task: chat' \
 	</dd>
 
 	<dt id=configuration-log-format>--log-format</dt>
-	<dd><code>json</code> logs one JSON line per request, with the method, the path, the status and the duration, and
-		never the query, the body or header values. Also <code>HTTPBUN_LOG_FORMAT</code>.
+	<dd><code>text</code> (the default) or <code>json</code>, which logs one JSON line per request, with the method, the
+		path, the status and the duration, and never the query, the body, the client IP or header values. Any other
+		value stops the start. Also <code>HTTPBUN_LOG_FORMAT</code>.
 	</dd>
 
 	<dt id=configuration-llm-scripts>--llm-scripts</dt>
 	<dd>A directory of <code>&lt;task&gt;.yaml</code> scripts, which turns on the <a href="#llm-fake">fake LLM</a>.
-		A missing or empty directory, or an invalid script, stops the start. Also <code>HTTPBUN_LLM_SCRIPTS</code>.
+		A missing or empty directory, or an invalid script, stops the start. In this mode the server serves only
+		<code>/health</code> and the <code>/llm</code> endpoints, so nothing echoes a caller's headers back, and it
+		refuses <code>--root-is-any</code> and <code>--any-hosts</code>. Also <code>HTTPBUN_LLM_SCRIPTS</code>.
 		<code>--llm-slow-step</code> is <code>fake-slow</code>'s wait before each word (default <code>1s</code>),
 		<code>--llm-timeout-hold</code> how long <code>fake-timeout</code> holds a request (default <code>2m0s</code>),
 		and <code>--llm-retry-after</code> <code>fake-429</code>'s <code>retry-after</code> in seconds (default

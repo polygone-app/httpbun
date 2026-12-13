@@ -163,3 +163,38 @@ func TestOpenRefusesMissingScripts(t *testing.T) {
 	_, err = Open(spec.Spec{LLMScripts: "../routes/llm/fake/testdata/scripts"})
 	assert.NoError(t, err)
 }
+
+// A half TLS configuration must not fall back to plain http, with no client auth.
+func TestOpenRefusesHalfTLS(t *testing.T) {
+	for name, s := range map[string]spec.Spec{
+		"client CA, no cert":  {TLSClientCAFile: "/ca.crt"},
+		"cert, no key":        {TLSCertFile: "/tls.crt"},
+		"key, no cert":        {TLSKeyFile: "/tls.key"},
+		"CA and key, no cert": {TLSClientCAFile: "/ca.crt", TLSKeyFile: "/tls.key"},
+	} {
+		_, err := Open(s)
+		assert.Error(t, err, name)
+	}
+	_, err := Open(spec.Spec{TLSCertFile: "/tls.crt", TLSKeyFile: "/tls.key", TLSClientCAFile: "/ca.crt"})
+	assert.NoError(t, err, "the files are read by TLSConfig, at start")
+}
+
+func TestOpenRefusesUnknownLogFormat(t *testing.T) {
+	for _, format := range []string{"", "text", "json"} {
+		_, err := Open(spec.Spec{LogFormat: format})
+		assert.NoError(t, err, format)
+	}
+	for _, format := range []string{"JSON", "logfmt", "jsonl"} {
+		_, err := Open(spec.Spec{LogFormat: format})
+		assert.Error(t, err, format)
+	}
+}
+
+// Fake mode echoes nothing: /any and the any-hosts serve the request's headers.
+func TestOpenRefusesEchoModesInFakeMode(t *testing.T) {
+	scripts := "../routes/llm/fake/testdata/scripts"
+	_, err := Open(spec.Spec{LLMScripts: scripts, RootIsAny: true})
+	assert.Error(t, err)
+	_, err = Open(spec.Spec{LLMScripts: scripts, AnyHosts: []string{"any.example.com"}})
+	assert.Error(t, err)
+}

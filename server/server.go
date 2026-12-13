@@ -66,6 +66,9 @@ func New(spec spec.Spec) *Server {
 
 // Open is New, with an error for a configuration that cannot serve, like fake LLM scripts that do not load.
 func Open(spec spec.Spec) (*Server, error) {
+	if err := check(spec); err != nil {
+		return nil, err
+	}
 	llm, err := fake.New(spec)
 	if err != nil {
 		return nil, err
@@ -84,12 +87,34 @@ func Open(spec spec.Spec) (*Server, error) {
 	}
 	server.Handler = server
 
-	if !spec.RootIsAny {
+	if llm != nil {
+		// On the fake's mTLS port, an echo would hand back the caller's Authorization header: LLM routes only.
+		server.routes = routes.GetFakeLLMRoutes()
+	} else if !spec.RootIsAny {
 		// When root is any, we don't need the route handlers at all.
 		server.routes = routes.GetRoutes()
 	}
 
 	return server, nil
+}
+
+// check refuses a configuration that would serve less safely than it says.
+func check(s spec.Spec) error {
+	// A client CA or half a key pair without TLS would serve plain http, with no client auth.
+	if (s.TLSCertFile == "") != (s.TLSKeyFile == "") {
+		return errors.New("--tls-cert and --tls-key go together")
+	}
+	if s.TLSClientCAFile != "" && s.TLSCertFile == "" {
+		return errors.New("--tls-client-ca needs --tls-cert and --tls-key")
+	}
+	if s.LogFormat != "" && s.LogFormat != "text" && s.LogFormat != "json" {
+		return fmt.Errorf("--log-format must be text or json, got %q", s.LogFormat)
+	}
+	// Both answer every path with the request's headers.
+	if s.LLMScripts != "" && (s.RootIsAny || len(s.AnyHosts) > 0) {
+		return errors.New("--llm-scripts cannot go with --root-is-any or --any-hosts")
+	}
+	return nil
 }
 
 // NewLogger is the JSON logger of --log-format json, or nil for text logs.
@@ -270,7 +295,12 @@ func (s Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		if !found {
-			s.logf("NotFound ip=%s %s %s", incomingIP, req.Method, s.target(req))
+			if s.logger != nil {
+				// The IP comes from a header the caller can set: the access line is enough.
+				s.logf("NotFound %s %s", req.Method, s.target(req))
+			} else {
+				log.Printf("NotFound ip=%s %s %s", incomingIP, req.Method, req.URL.String())
+			}
 			http.NotFound(w, req)
 			return
 		}

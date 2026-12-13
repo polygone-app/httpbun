@@ -629,10 +629,11 @@ func TestFakeJSONLogsLeaveContentOut(t *testing.T) {
 	resp, _ := s.Exec(t, R{Method: http.MethodPost, Path: "llm/v1/messages?q=" + sentinel, Body: string(raw),
 		Headers: map[string][]string{"X-Polygone-Task": {sentinel}}})
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
-	s.Exec(t, R{Path: "no-such-path?q=" + sentinel})
+	// The client sets the forwarded-for header: a JSON log line never carries it.
+	s.Exec(t, R{Path: "no-such-path?q=" + sentinel, Headers: map[string][]string{"X-Httpbun-Forwarded-For": {"10.9.8.7-" + sentinel}}})
 
 	deadline := time.Now().Add(2 * time.Second)
-	for strings.Count(logs.String(), "\n") < 2 && time.Now().Before(deadline) {
+	for strings.Count(logs.String(), "\n") < 3 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
@@ -656,4 +657,25 @@ func TestFakeServerStreamsThroughLogs(t *testing.T) {
 	resp, _, text := fakeCall(t, s, "llm/v1/messages", "", body)
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.Contains(t, text, "event: message_stop")
+}
+
+// Fake mode serves the LLM routes and /health alone: on the mTLS port, an echo would hand back the caller's
+// Authorization header, and a redirect would be an open hop.
+func TestFakeModeServesOnlyLLMRoutes(t *testing.T) {
+	s := fakeServer(t)
+	headers := map[string][]string{"Authorization": {"Bearer secret"}}
+	for _, path := range []string{"headers", "anything", "redirect-to?url=https://example.com", "get", "info", ""} {
+		resp, body := s.Exec(t, R{Path: path, Headers: headers})
+		assert.Equal(t, http.StatusNotFound, resp.StatusCode, path)
+		assert.NotContains(t, body, "secret", path)
+
+		resp, _ = ExecRequest(t, R{Path: path, Headers: headers})
+		assert.NotEqual(t, http.StatusNotFound, resp.StatusCode, "%s without fake mode", path)
+	}
+	resp, _ := s.Exec(t, R{Path: "health"})
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	for _, path := range []string{"llm/v1/messages", "llm/messages", "llm/v1/chat/completions", "llm/chat/completions"} {
+		resp, _ := s.Exec(t, R{Method: http.MethodPost, Path: path, Body: `{"model":"fake-echo","messages":[{"role":"user","content":"hi"}]}`})
+		assert.Equal(t, http.StatusOK, resp.StatusCode, path)
+	}
 }

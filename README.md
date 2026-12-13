@@ -7,7 +7,8 @@
 > and `fake-script` answer; `fake-429`, `fake-5xx`, `fake-400`, `fake-timeout` and `fake-slow` fail or stall. Native
 > mTLS (`--tls-client-ca`, certificates re-read per handshake), a plain `--health-bind` for `/healthz`, and
 > `--log-format json` (no query, body or header values) let it run as an in-cluster hop. Without `--llm-scripts`,
-> upstream's `/llm` mocks are unchanged. The code is in `routes/llm/fake`, hooked by one line in each of the two
+> upstream's `/llm` mocks are unchanged; with it, only `/health` and `/llm` are served, so nothing echoes a caller's
+> headers. The code is in `routes/llm/fake`, hooked by one line in each of the two
 > handlers; the docs are on the home page (`assets/index.html`, `#llm-fake`). `sdktests/` is its own Go
 > module, testing with the platform's Anthropic SDK version.
 

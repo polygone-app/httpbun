@@ -33,6 +33,11 @@ import (
 	"github.com/sharat87/httpbun/util"
 )
 
+// GetFakeLLMRoutes are the routes of fake LLM mode (Polygone): /health and the /llm mocks, nothing that echoes.
+func GetFakeLLMRoutes() []ex.Route {
+	return slices.Concat([]ex.Route{ex.NewRoute("/health", handleHealth)}, llm.RouteList)
+}
+
 func GetRoutes() []ex.Route {
 	return slices.Concat(
 		[]ex.Route{
