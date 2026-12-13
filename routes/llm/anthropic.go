@@ -10,6 +10,7 @@ import (
 	"github.com/sharat87/httpbun/c"
 	"github.com/sharat87/httpbun/ex"
 	"github.com/sharat87/httpbun/response"
+	"github.com/sharat87/httpbun/routes/llm/fake"
 	"github.com/sharat87/httpbun/util"
 )
 
@@ -48,6 +49,9 @@ func handleMessages(ex *ex.Exchange) response.Response {
 			Header: http.Header{"Allow": []string{http.MethodPost}},
 			Body:   map[string]any{"error": map[string]any{"type": "method_not_allowed", "message": "Method not allowed"}},
 		}
+	}
+	if fake.On(ex) {
+		return fake.Anthropic(ex)
 	}
 
 	var req MessagesRequest

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sharat87/httpbun/util"
 )
@@ -72,6 +73,25 @@ type Spec struct {
 
 	// Largest request body allowed, in bytes. Bigger bodies get a 413. When zero, DefaultMaxBodySize is used.
 	MaxBodySize int64
+
+	// With TLS, a CA file whose certificates client certificates must chain to. Clients without one fail the handshake.
+	TLSClientCAFile string
+
+	// A second, plain http listener that serves only `/healthz`, for a kubelet that sends no client certificate.
+	HealthBindTarget string
+
+	// "json" logs one JSON line per request, with no query, body or header values. Anything else is upstream's text.
+	LogFormat string
+
+	// The fake LLM (Polygone): when LLMScripts is set, the /llm Messages and chat completions endpoints answer from the
+	// `<task>.yaml` scripts in that directory and the `fake-*` models, see routes/llm/fake.
+	LLMScripts string
+	// fake-slow's wait before each streamed word. When zero, DefaultLLMSlowStep is used.
+	LLMSlowStep time.Duration
+	// How long fake-timeout holds a request before its 504. When zero, DefaultLLMTimeoutHold is used.
+	LLMTimeoutHold time.Duration
+	// fake-429's retry-after, in seconds. When zero, DefaultLLMRetryAfter is used.
+	LLMRetryAfter int
 }
 
 const (
@@ -83,6 +103,12 @@ const (
 	DefaultMaxConcurrentRequests       = 256
 	DefaultMaxLongRequests             = 64
 	DefaultMaxBodySize           int64 = 10 << 20
+)
+
+const (
+	DefaultLLMSlowStep    = time.Second
+	DefaultLLMTimeoutHold = 2 * time.Minute
+	DefaultLLMRetryAfter  = 1
 )
 
 var DefaultAllowedRedirectDomains = []string{"example.com", "httpbun.com"}
@@ -126,6 +152,27 @@ func (spec Spec) MaxLongRequestsLimit() int {
 		return spec.MaxLongRequests
 	}
 	return DefaultMaxLongRequests
+}
+
+func (spec Spec) LLMSlowStepOrDefault() time.Duration {
+	if spec.LLMSlowStep > 0 {
+		return spec.LLMSlowStep
+	}
+	return DefaultLLMSlowStep
+}
+
+func (spec Spec) LLMTimeoutHoldOrDefault() time.Duration {
+	if spec.LLMTimeoutHold > 0 {
+		return spec.LLMTimeoutHold
+	}
+	return DefaultLLMTimeoutHold
+}
+
+func (spec Spec) LLMRetryAfterOrDefault() int {
+	if spec.LLMRetryAfter > 0 {
+		return spec.LLMRetryAfter
+	}
+	return DefaultLLMRetryAfter
 }
 
 func (spec Spec) MaxBodySizeLimit() int64 {
@@ -183,6 +230,15 @@ func ParseArgs() Spec {
 	maxConcurrentRequests := flag.Int("max-concurrent-requests", DefaultMaxConcurrentRequests, "Most requests handled at the same time, more get a 503")
 	maxLongRequests := flag.Int("max-long-requests", DefaultMaxLongRequests, "Most requests handled at the same time on endpoints that can take long, like /delay, more get a 503")
 	maxBodySize := flag.Int64("max-body-size", DefaultMaxBodySize, "Largest request body allowed, in bytes, bigger ones get a 413")
+	tlsCert := flag.String("tls-cert", "", "TLS certificate file, re-read on each handshake (env HTTPBUN_TLS_CERT)")
+	tlsKey := flag.String("tls-key", "", "TLS key file, re-read on each handshake (env HTTPBUN_TLS_KEY)")
+	tlsClientCA := flag.String("tls-client-ca", "", "CA file that client certificates must chain to; requires one (env HTTPBUN_TLS_CLIENT_CA)")
+	healthBind := flag.String("health-bind", "", "Bind target for a plain http listener serving only /healthz (env HTTPBUN_HEALTH_BIND)")
+	logFormat := flag.String("log-format", "", "Log format, `json` or text (env HTTPBUN_LOG_FORMAT)")
+	llmScripts := flag.String("llm-scripts", "", "Directory of fake LLM scripts, <task>.yaml; turns on the fake LLM (env HTTPBUN_LLM_SCRIPTS)")
+	llmSlowStep := flag.Duration("llm-slow-step", DefaultLLMSlowStep, "fake-slow's wait before each streamed word (env HTTPBUN_LLM_SLOW_STEP)")
+	llmTimeoutHold := flag.Duration("llm-timeout-hold", DefaultLLMTimeoutHold, "How long fake-timeout holds a request before its 504 (env HTTPBUN_LLM_TIMEOUT_HOLD)")
+	llmRetryAfter := flag.Int("llm-retry-after", DefaultLLMRetryAfter, "fake-429's retry-after, in seconds (env HTTPBUN_LLM_RETRY_AFTER)")
 	flag.Parse()
 
 	if err := applyEnv(spec, os.Environ()); err != nil {
@@ -217,6 +273,33 @@ func ParseArgs() Spec {
 				log.Fatalf("--max-body-size must be a positive integer, got %d", *maxBodySize)
 			}
 			spec.MaxBodySize = *maxBodySize
+		case "tls-cert":
+			spec.TLSCertFile = *tlsCert
+		case "tls-key":
+			spec.TLSKeyFile = *tlsKey
+		case "tls-client-ca":
+			spec.TLSClientCAFile = *tlsClientCA
+		case "health-bind":
+			spec.HealthBindTarget = *healthBind
+		case "log-format":
+			spec.LogFormat = *logFormat
+		case "llm-scripts":
+			spec.LLMScripts = *llmScripts
+		case "llm-slow-step":
+			if *llmSlowStep <= 0 {
+				log.Fatalf("--llm-slow-step must be positive, got %s", *llmSlowStep)
+			}
+			spec.LLMSlowStep = *llmSlowStep
+		case "llm-timeout-hold":
+			if *llmTimeoutHold <= 0 {
+				log.Fatalf("--llm-timeout-hold must be positive, got %s", *llmTimeoutHold)
+			}
+			spec.LLMTimeoutHold = *llmTimeoutHold
+		case "llm-retry-after":
+			if *llmRetryAfter <= 0 {
+				log.Fatalf("--llm-retry-after must be a positive integer, got %d", *llmRetryAfter)
+			}
+			spec.LLMRetryAfter = *llmRetryAfter
 		}
 	})
 
@@ -269,6 +352,30 @@ func applyEnv(spec *Spec, environ []string) error {
 				return err
 			}
 			spec.MaxBodySize = limit
+		case name == "HTTPBUN_TLS_CLIENT_CA":
+			spec.TLSClientCAFile = value
+		case name == "HTTPBUN_HEALTH_BIND":
+			spec.HealthBindTarget = value
+		case name == "HTTPBUN_LOG_FORMAT":
+			spec.LogFormat = strings.TrimSpace(value)
+		case name == "HTTPBUN_LLM_SCRIPTS":
+			spec.LLMScripts = value
+		case name == "HTTPBUN_LLM_SLOW_STEP", name == "HTTPBUN_LLM_TIMEOUT_HOLD":
+			step, err := time.ParseDuration(strings.TrimSpace(value))
+			if err != nil || step <= 0 {
+				return fmt.Errorf("%s must be a positive duration, got %q", name, value)
+			}
+			if name == "HTTPBUN_LLM_SLOW_STEP" {
+				spec.LLMSlowStep = step
+			} else {
+				spec.LLMTimeoutHold = step
+			}
+		case name == "HTTPBUN_LLM_RETRY_AFTER":
+			seconds, err := parsePositiveInt(name, value)
+			if err != nil {
+				return err
+			}
+			spec.LLMRetryAfter = int(seconds)
 		case strings.HasPrefix(name, "HTTPBUN_INFO_"):
 			spec.InfoEnv[name] = value
 		}

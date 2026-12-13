@@ -2,6 +2,7 @@ package spec
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -111,5 +112,35 @@ func TestApplyEnvInvalidLimits(t *testing.T) {
 	} {
 		var spec Spec
 		assert.Error(t, applyEnv(&spec, []string{e}), e)
+	}
+}
+
+func TestApplyEnvFakeLLM(t *testing.T) {
+	s := assert.New(t)
+	var spec Spec
+	s.NoError(applyEnv(&spec, []string{
+		"HTTPBUN_LLM_SCRIPTS=/etc/fake-llm/scripts",
+		"HTTPBUN_LLM_SLOW_STEP=10ms",
+		"HTTPBUN_LLM_TIMEOUT_HOLD=3s",
+		"HTTPBUN_LLM_RETRY_AFTER=7",
+		"HTTPBUN_TLS_CLIENT_CA=/ca.crt",
+		"HTTPBUN_HEALTH_BIND=:9090",
+		"HTTPBUN_LOG_FORMAT=json",
+	}))
+	s.Equal("/etc/fake-llm/scripts", spec.LLMScripts)
+	s.Equal(10*time.Millisecond, spec.LLMSlowStepOrDefault())
+	s.Equal(3*time.Second, spec.LLMTimeoutHoldOrDefault())
+	s.Equal(7, spec.LLMRetryAfterOrDefault())
+	s.Equal("/ca.crt", spec.TLSClientCAFile)
+	s.Equal(":9090", spec.HealthBindTarget)
+	s.Equal("json", spec.LogFormat)
+
+	var defaults Spec
+	s.Equal(DefaultLLMSlowStep, defaults.LLMSlowStepOrDefault())
+	s.Equal(DefaultLLMTimeoutHold, defaults.LLMTimeoutHoldOrDefault())
+	s.Equal(DefaultLLMRetryAfter, defaults.LLMRetryAfterOrDefault())
+
+	for _, bad := range []string{"HTTPBUN_LLM_SLOW_STEP=soon", "HTTPBUN_LLM_TIMEOUT_HOLD=-1s", "HTTPBUN_LLM_RETRY_AFTER=0"} {
+		s.Error(applyEnv(&Spec{}, []string{bad}), bad)
 	}
 }

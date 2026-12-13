@@ -24,6 +24,8 @@ The SDK tests need [uv](https://docs.astral.sh/uv/). `task llm-sdk-tests` starts
 - `assets/`: The HTML pages, which are Go templates. `assets/index.html` is the documentation for all endpoints.
 - `api-tests/`: Tests for endpoints, through real HTTP.
 - `llm-sdk-tests/`: Tests for the `/llm` mocks, with the real OpenAI and Anthropic Python SDKs.
+- `routes/llm/fake/`: Polygone's fake LLM, on only with `--llm-scripts`. Its synthetic test scripts are in
+  `testdata/scripts`. `sdktests/` is its own Go module, testing it with anthropic-sdk-go.
 
 ## Handlers
 

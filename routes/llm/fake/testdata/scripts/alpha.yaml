@@ -1,0 +1,6 @@
+# Synthetic: `same` is in alpha and beta with different answers, so the task header must pick the file.
+same:
+  turns:
+    - content:
+        - type: text
+          text: alpha answer

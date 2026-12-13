@@ -1,0 +1,91 @@
+# Synthetic scripts for the fake's tests, one per behaviour. Turn i answers the request carrying i assistant messages.
+loop:
+  turns:
+    - stop_reason: tool_use
+      content:
+        - type: text
+          text: I will look it up.
+        - type: tool_use
+          id: toolu_loop_1
+          name: lookup
+          input:
+            query: widgets
+            limit: 3
+    - content:
+        - type: text
+          text: Found three widgets.
+# A tool_use with no stop_reason: the fake infers tool_use.
+inferred:
+  turns:
+    - content:
+        - type: tool_use
+          id: toolu_inferred_1
+          name: lookup
+          input: {}
+# stop_reason written: kept as written.
+written-stop:
+  turns:
+    - stop_reason: end_turn
+      content:
+        - type: tool_use
+          id: toolu_written_1
+          name: lookup
+# `{{result:<id>.<path>}}` reads an earlier tool result.
+reference:
+  turns:
+    - content:
+        - type: tool_use
+          id: toolu_ref_1
+          name: create
+          input:
+            name: thing
+    - content:
+        - type: tool_use
+          id: toolu_ref_2
+          name: update
+          input:
+            id: "{{result:toolu_ref_1.id}}"
+            nested:
+              - "{{result:toolu_ref_1.meta.owner}}"
+            literal: "{{result:toolu_ref_1.id}} tail"
+    - content:
+        - type: text
+          text: done
+delayed:
+  turns:
+    - delay: 20ms
+      content:
+        - type: text
+          text: late
+cached:
+  turns:
+    - usage:
+        input: 1000
+        cache_read: 800
+        cache_creation: 50
+      content:
+        - type: text
+          text: from the cache
+thinking:
+  turns:
+    - content:
+        - type: thinking
+          thinking: scripted reasoning
+          signature: sig-scripted
+        - type: redacted_thinking
+          data: opaque
+        - type: text
+          text: thought
+# Picked with no marker, by inputs_contain; the first by sorted name wins.
+match-a:
+  inputs_contain: '"prefix":"data.amount > 0'
+  turns:
+    - content:
+        - type: text
+          text: from match-a
+match-b:
+  inputs_contain: 'data.amount'
+  turns:
+    - content:
+        - type: text
+          text: from match-b

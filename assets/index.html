@@ -540,6 +540,62 @@ print(response.content[0].text)
 		</details>
 	</dd>
 
+	<dt id=llm-fake>Fake LLM (<code>--llm-scripts</code>)</dt>
+	<dd>With <a href="#configuration-llm-scripts"><code>--llm-scripts</code></a>, <code>/llm/v1/messages</code> and
+		<code>/llm/v1/chat/completions</code> become a scripted fake LLM, for testing an agent's tool loop. The other
+		<code>/llm</code> endpoints don't change.
+		<ul>
+			<li><b>Scripts.</b> The <code>x-polygone-task</code> header names a task, which must match
+				<code>^[a-z0-9][a-z0-9-]{0,62}$</code>, else <code>400</code>. Its scripts are in
+				<code>&lt;task&gt;.yaml</code>. An <code>e2e:&lt;name&gt;</code> marker in a user message or a tool
+				result picks script <code>&lt;name&gt;</code>, whatever the model. With no marker, the first script, by
+				name, whose <code>inputs_contain</code> is in a user message answers. Only the header's task is
+				searched. A marker naming no script, or a marker or match with no header, is a <code>400</code>, never
+				a default text.</li>
+			<li><b>Turns.</b> A request with <i>i</i> assistant messages gets the script's turn <i>i</i>, or its last.
+				A turn has <code>content</code> blocks (<code>text</code>, <code>tool_use</code>,
+				<code>thinking</code>, <code>redacted_thinking</code>), and optionally <code>stop_reason</code> (else
+				<code>tool_use</code> when it calls a tool, else <code>end_turn</code>), <code>delay</code> (a Go
+				duration) and <code>usage</code> (<code>input</code>, <code>output</code>, <code>cache_read</code>,
+				<code>cache_creation</code>). A tool input string that is exactly
+				<code>{{"{{"}}result:&lt;tool_use_id&gt;.&lt;path&gt;{{"}}"}}</code> becomes the value at that dotted path in that tool
+				result's JSON. Tool calls are <code>tool_use</code> blocks in the Messages API and
+				<code>tool_calls</code> with a JSON string of <code>arguments</code> in chat completions.</li>
+			<li><b>Models.</b> <code>fake-echo</code> answers <code>fake answer to &lt;task&gt;</code> (<code>fake
+				answer</code> with no header). <code>fake-tool</code> calls the first tool given. <code>fake-think</code>
+				(Messages only) answers a thinking block, and wants it echoed back. <code>fake-headers</code> answers
+				the request's header names, sorted, one a line, never their values. <code>fake-script</code> answers
+				only from a script. <code>fake-429</code> is a <code>429</code> with <code>retry-after</code>,
+				<code>fake-5xx</code> a <code>500</code>, <code>fake-400</code> a <code>400</code>,
+				<code>fake-timeout</code> holds the request, sending nothing, then a <code>504</code>, and
+				<code>fake-slow</code> streams 20 words a step apart. Errors are sent before any byte of a stream. Any
+				other model is a <code>404</code>.</li>
+			<li><b>Usage.</b> Input tokens are a quarter of the bytes of the raw <code>system</code>, message contents
+				and tools, at least 1; output tokens a quarter of the answer's blocks as JSON.</li>
+		</ul>
+		<details>
+			<summary><span>Example</span></summary>
+			<pre># scripts/chat.yaml
+lookup:
+  turns:
+    - content:
+        - type: tool_use
+          id: toolu_1
+          name: create
+          input: {name: thing}
+    - content:
+        - type: tool_use
+          id: toolu_2
+          name: update
+          input: {id: "{{"{{"}}result:toolu_1.id{{"}}"}}"}
+    - content:
+        - {type: text, text: Done.}
+
+curl -X POST {{.host}}/llm/v1/messages -H 'x-polygone-task: chat' \
+	-d '{"model": "fake-echo", "max_tokens": 100, "messages": [{"role": "user", "content": "e2e:lookup"}]}'</pre>
+		</details>
+	</dd>
+
 </dl>
 
 <h2 id=self-hosting>Self Hosting <a href="#self-hosting">&para;</a></h2>
@@ -614,6 +670,33 @@ print(response.content[0].text)
 	<dt id=configuration-max-body-size>--max-body-size</dt>
 	<dd>Largest request body allowed, in bytes, on any endpoint. Larger bodies get a <code>413</code>. Default
 		<code>10485760</code>, which is 10 MiB. Also <code>HTTPBUN_MAX_BODY_SIZE</code>.
+	</dd>
+
+	<dt id=configuration-tls>--tls-cert, --tls-key, --tls-client-ca</dt>
+	<dd>Serve https with this certificate and key, re-read on each handshake, so a rotated certificate needs no restart.
+		With <code>--tls-client-ca</code>, clients must send a certificate that chains to that CA, or the handshake
+		fails. Also <code>HTTPBUN_TLS_CERT</code>, <code>HTTPBUN_TLS_KEY</code> and
+		<code>HTTPBUN_TLS_CLIENT_CA</code>.
+	</dd>
+
+	<dt id=configuration-health-bind>--health-bind</dt>
+	<dd>A second, plain http listener that serves only <code>/healthz</code>, for health checks that can't send a client
+		certificate. Also <code>HTTPBUN_HEALTH_BIND</code>.
+	</dd>
+
+	<dt id=configuration-log-format>--log-format</dt>
+	<dd><code>json</code> logs one JSON line per request, with the method, the path, the status and the duration, and
+		never the query, the body or header values. Also <code>HTTPBUN_LOG_FORMAT</code>.
+	</dd>
+
+	<dt id=configuration-llm-scripts>--llm-scripts</dt>
+	<dd>A directory of <code>&lt;task&gt;.yaml</code> scripts, which turns on the <a href="#llm-fake">fake LLM</a>.
+		A missing or empty directory, or an invalid script, stops the start. Also <code>HTTPBUN_LLM_SCRIPTS</code>.
+		<code>--llm-slow-step</code> is <code>fake-slow</code>'s wait before each word (default <code>1s</code>),
+		<code>--llm-timeout-hold</code> how long <code>fake-timeout</code> holds a request (default <code>2m0s</code>),
+		and <code>--llm-retry-after</code> <code>fake-429</code>'s <code>retry-after</code> in seconds (default
+		<code>1</code>). Also <code>HTTPBUN_LLM_SLOW_STEP</code>, <code>HTTPBUN_LLM_TIMEOUT_HOLD</code> and
+		<code>HTTPBUN_LLM_RETRY_AFTER</code>.
 	</dd>
 
 	<dt id=configuration-info>HTTPBUN_INFO_*</dt>

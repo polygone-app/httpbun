@@ -1,5 +1,16 @@
 > **Polygone fork.** This is a copy of [sharat87/httpbun](https://github.com/sharat87/httpbun) kept by Polygone to run as a fake LLM on its local cluster. It is a plain repository, not a GitHub fork, and we do not open pull requests upstream. Upstream history is kept; the Dockerfile and workflows are ours. Images: `ghcr.io/polygone-app/httpbun:<version>`.
 
+> **The fake LLM.** With `--llm-scripts <dir>`, `/llm/v1/messages` and `/llm/v1/chat/completions` answer from
+> `<task>.yaml` scripts and the `fake-*` models, ported from the platform's in-process fake (infra ADR 0105, D7). The
+> `x-polygone-task` header picks the task's file; an `e2e:<name>` marker or an `inputs_contain` match picks the script,
+> and turn *i* answers the request with *i* assistant messages. `fake-echo`, `fake-tool`, `fake-think`, `fake-headers`
+> and `fake-script` answer; `fake-429`, `fake-5xx`, `fake-400`, `fake-timeout` and `fake-slow` fail or stall. Native
+> mTLS (`--tls-client-ca`, certificates re-read per handshake), a plain `--health-bind` for `/healthz`, and
+> `--log-format json` (no query, body or header values) let it run as an in-cluster hop. Without `--llm-scripts`,
+> upstream's `/llm` mocks are unchanged. The code is in `routes/llm/fake`, hooked by one line in each of the two
+> handlers; the docs are on the home page (`assets/index.html`, `#llm-fake`). `sdktests/` is its own Go
+> module, testing with the platform's Anthropic SDK version.
+
 <h1>
   <img alt=Logo src='https://github.com/sharat87/httpbun/raw/main/assets/icon-32.png'>
   Httpbun

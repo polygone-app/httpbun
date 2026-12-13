@@ -56,6 +56,15 @@ func NewServer(t *testing.T, s spec.Spec) *TestServer {
 	return newTestServer(ts)
 }
 
+// NewServerWithLogs is NewServer, with the JSON access log of --log-format json written to w.
+func NewServerWithLogs(t *testing.T, s spec.Spec, w io.Writer) *TestServer {
+	srv := server.New(s)
+	srv.SetLogOutput(w)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return newTestServer(ts)
+}
+
 func newTestServer(ts *httptest.Server) *TestServer {
 	addr := ts.Listener.Addr().String()
 	dialer := &net.Dialer{}

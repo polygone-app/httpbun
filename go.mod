@@ -2,7 +2,10 @@ module github.com/sharat87/httpbun
 
 go 1.27.1
 
-require github.com/stretchr/testify v1.10.0
+require (
+	github.com/stretchr/testify v1.10.0
+	go.yaml.in/yaml/v4 v4.0.0
+)
 
 require (
 	github.com/davecgh/go-spew v1.1.1 // indirect

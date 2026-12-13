@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/sharat87/httpbun/ex"
 	"github.com/sharat87/httpbun/response"
 	"github.com/sharat87/httpbun/routes"
+	"github.com/sharat87/httpbun/routes/llm/fake"
 	"github.com/sharat87/httpbun/routes/responses"
 	"github.com/sharat87/httpbun/server/spec"
 )
@@ -31,6 +34,15 @@ type Server struct {
 	// A semaphore with a slot for each request that can take long, like `/delay`, up to the spec's limit. Handlers take
 	// a slot with ex.HoldLongSlot.
 	longInFlight chan struct{}
+
+	// The fake LLM, when --llm-scripts is set; nil otherwise.
+	fake *fake.Fake
+
+	// The JSON access log, with --log-format json; nil for upstream's text lines.
+	logger *slog.Logger
+
+	// The plain /healthz listener, with --health-bind.
+	health *http.Server
 }
 
 // How long to wait for a client to send a request's headers, so slow clients can't hold connections open.
@@ -43,8 +55,21 @@ const idleTimeout = 2 * time.Minute
 // take minutes. Those stop when the client goes away instead.
 
 // New creates a server for the given spec, without starting it. It's an http.Handler, so it can also be used directly,
-// like with httptest.NewServer.
+// like with httptest.NewServer. It panics on a configuration Open refuses.
 func New(spec spec.Spec) *Server {
+	server, err := Open(spec)
+	if err != nil {
+		panic(err)
+	}
+	return server
+}
+
+// Open is New, with an error for a configuration that cannot serve, like fake LLM scripts that do not load.
+func Open(spec spec.Spec) (*Server, error) {
+	llm, err := fake.New(spec)
+	if err != nil {
+		return nil, err
+	}
 	server := &Server{
 		Server: &http.Server{
 			ReadHeaderTimeout: readHeaderTimeout,
@@ -54,6 +79,8 @@ func New(spec spec.Spec) *Server {
 		closeCh:      make(chan error, 1),
 		inFlight:     make(chan struct{}, spec.MaxConcurrentRequestsLimit()),
 		longInFlight: make(chan struct{}, spec.MaxLongRequestsLimit()),
+		fake:         llm,
+		logger:       NewLogger(spec, os.Stderr),
 	}
 	server.Handler = server
 
@@ -62,7 +89,20 @@ func New(spec spec.Spec) *Server {
 		server.routes = routes.GetRoutes()
 	}
 
-	return server
+	return server, nil
+}
+
+// NewLogger is the JSON logger of --log-format json, or nil for text logs.
+func NewLogger(spec spec.Spec, w io.Writer) *slog.Logger {
+	if spec.LogFormat != "json" {
+		return nil
+	}
+	return slog.New(slog.NewJSONHandler(w, nil)).With("service", "httpbun")
+}
+
+// SetLogOutput sends the JSON access log to w, for tests. It does nothing with text logs.
+func (s *Server) SetLogOutput(w io.Writer) {
+	s.logger = NewLogger(s.spec, w)
 }
 
 func StartNew(spec spec.Spec) Server {
@@ -75,8 +115,17 @@ func StartNew(spec spec.Spec) Server {
 		}
 	}
 
-	server := New(spec)
+	server, err := Open(spec)
+	if err != nil {
+		log.Fatalf("Error starting: %v", err)
+	}
 	server.Addr = bindTarget
+
+	if spec.TLSCertFile != "" {
+		if server.TLSConfig, err = TLSConfig(spec); err != nil {
+			log.Fatalf("Error loading TLS files: %v", err)
+		}
+	}
 
 	listener, err := net.Listen("tcp", bindTarget)
 	if err != nil {
@@ -88,9 +137,23 @@ func StartNew(spec spec.Spec) Server {
 		if spec.TLSCertFile == "" {
 			server.closeCh <- server.Serve(listener)
 		} else {
-			server.closeCh <- server.ServeTLS(listener, spec.TLSCertFile, spec.TLSKeyFile)
+			// The files are in TLSConfig, re-read on each handshake.
+			server.closeCh <- server.ServeTLS(listener, "", "")
 		}
 	}()
+
+	if spec.HealthBindTarget != "" {
+		healthListener, err := net.Listen("tcp", spec.HealthBindTarget)
+		if err != nil {
+			log.Fatalf("Error listening on %q: %v", spec.HealthBindTarget, err)
+		}
+		server.health = &http.Server{Handler: HealthHandler(), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+		go func() {
+			if err := server.health.Serve(healthListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("Error serving health: %v", err)
+			}
+		}()
+	}
 
 	return *server
 }
@@ -100,6 +163,9 @@ func (s Server) Wait() error {
 }
 
 func (s Server) CloseAndWait() {
+	if s.health != nil {
+		_ = s.health.Close()
+	}
 	if s.Server != nil {
 		ctx, cancelFunc := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancelFunc()
@@ -114,6 +180,20 @@ func (s Server) CloseAndWait() {
 }
 
 func (s Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if s.fake != nil {
+		req = req.WithContext(fake.WithFake(req.Context(), s.fake))
+	}
+	if s.logger != nil {
+		recorder := &statusRecorder{ResponseWriter: w}
+		w = recorder
+		start := time.Now()
+		// The path only: a query, the body and header values can carry content (personal-data.md).
+		defer func() {
+			s.logger.Info("request", "method", req.Method, "path", req.URL.Path, "status", recorder.code(),
+				"duration_ms", time.Since(start).Milliseconds())
+		}()
+	}
+
 	if !strings.HasPrefix(req.URL.Path, s.spec.PathPrefix) {
 		http.NotFound(w, req)
 		return
@@ -126,7 +206,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			defer func() { <-s.inFlight }()
 		default:
 			// Don't queue, since queued requests would use up memory too.
-			log.Printf("Busy, rejecting %s %s", req.Method, req.URL)
+			s.logf("Busy, rejecting %s %s", req.Method, s.target(req))
 			w.Header().Set("Retry-After", response.RetryAfterSeconds)
 			http.Error(w, "Server is busy, please try again later.", http.StatusServiceUnavailable)
 			return
@@ -154,18 +234,20 @@ func (s Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			if r == http.ErrAbortHandler {
 				panic(r)
 			}
-			log.Printf("Panic handling %s %s: %v\n%s", req.Method, req.URL, r, debug.Stack())
+			s.logf("Panic handling %s %s: %v\n%s", req.Method, s.target(req), r, debug.Stack())
 			http.Error(w, fmt.Sprintf("Internal server error: %v", r), http.StatusInternalServerError)
 		}
 	}()
 
 	incomingIP := ex.FindIncomingIPAddress()
-	log.Printf(
-		"From %s %s %s",
-		incomingIP,
-		req.Method,
-		req.URL.String()[2:],
-	)
+	if s.logger == nil {
+		log.Printf(
+			"From %s %s %s",
+			incomingIP,
+			req.Method,
+			req.URL.String()[2:],
+		)
+	}
 
 	var resp response.Response
 
@@ -188,7 +270,7 @@ func (s Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		if !found {
-			log.Printf("NotFound ip=%s %s %s", incomingIP, req.Method, req.URL.String())
+			s.logf("NotFound ip=%s %s %s", incomingIP, req.Method, s.target(req))
 			http.NotFound(w, req)
 			return
 		}
@@ -221,4 +303,68 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 		b.tooLarge = true
 	}
 	return n, err
+}
+
+// logf logs a line, through the JSON logger when there is one.
+func (s Server) logf(message string, args ...any) {
+	if s.logger != nil {
+		s.logger.Info(fmt.Sprintf(message, args...))
+		return
+	}
+	log.Printf(message, args...)
+}
+
+// target is what a log line names the request by: the path alone in JSON logs, which leave content out.
+func (s Server) target(req *http.Request) string {
+	if s.logger != nil {
+		return req.URL.Path
+	}
+	return req.URL.String()
+}
+
+// statusRecorder remembers the status of a response, for the access log. It flushes, for streams.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	if r.status == 0 {
+		r.status = code
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.ResponseWriter.Write(b)
+}
+
+func (r *statusRecorder) Flush() {
+	if flusher, ok := r.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+func (r *statusRecorder) code() int {
+	if r.status == 0 {
+		return http.StatusOK
+	}
+	return r.status
+}
+
+// HealthHandler serves `/healthz` alone, for the plain --health-bind listener.
+func HealthHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	return mux
 }

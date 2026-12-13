@@ -1,0 +1,11 @@
+# Synthetic: see alpha.yaml. `only-beta` is in no other task.
+same:
+  turns:
+    - content:
+        - type: text
+          text: beta answer
+only-beta:
+  turns:
+    - content:
+        - type: text
+          text: only in beta

@@ -12,6 +12,7 @@ import (
 	"github.com/sharat87/httpbun/c"
 	"github.com/sharat87/httpbun/ex"
 	"github.com/sharat87/httpbun/response"
+	"github.com/sharat87/httpbun/routes/llm/fake"
 	"github.com/sharat87/httpbun/util"
 )
 
@@ -173,6 +174,9 @@ func handleChatCompletions(ex *ex.Exchange) response.Response {
 			Header: http.Header{"Allow": []string{http.MethodPost}},
 			Body:   map[string]any{"error": "Method not allowed"},
 		}
+	}
+	if fake.On(ex) {
+		return fake.OpenAI(ex)
 	}
 
 	var req ChatCompletionRequest
